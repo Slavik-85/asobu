@@ -85,7 +85,7 @@ public sealed class Downloader(HttpClient http, int parallelism = 32)
         return [.. tasks.Where((_, i) => wanted[i])];
     }
 
-    private static bool NeedsDownload(DownloadTask task)
+    internal static bool NeedsDownload(DownloadTask task)
     {
         var file = new FileInfo(task.Destination);
         if (!file.Exists) return true;

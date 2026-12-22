@@ -709,20 +709,22 @@ public sealed class AsobuLauncher
             Directory.CreateDirectory(destination);
 
             var landed = Path.Combine(destination, download.FileName);
+            var (needs, bar) = await PlanAsync(source, download).ConfigureAwait(false);
 
             await _downloader.RunAsync(
                 [new DownloadTask(url, landed, download.Sha1, download.Size)],
-                progress, cancellationToken).ConfigureAwait(false);
+                bar, cancellationToken).ConfigureAwait(false);
 
-            return await SettleAsync(source, listing, download, landed).ConfigureAwait(false);
+            return await SettleAsync(source, listing, download, landed, needs, bar).ConfigureAwait(false);
         }
 
         if (withheld is { } file)
         {
             var kept = Path.Combine(destination, file.Download.FileName);
+            var (needs, bar) = await PlanAsync(file.Source, file.Download).ConfigureAwait(false);
 
-            if (await FetchSameFileAsync(file.Download.Sha1, file.Download.Size, kept, progress, cancellationToken).ConfigureAwait(false))
-                return (await SettleAsync(file.Source, file.Listing, file.Download, kept).ConfigureAwait(false))
+            if (await FetchSameFileAsync(file.Download.Sha1, file.Download.Size, kept, bar, cancellationToken).ConfigureAwait(false))
+                return (await SettleAsync(file.Source, file.Listing, file.Download, kept, needs, bar).ConfigureAwait(false))
                     with { From = ModProvider.Modrinth };
 
             // The author's own download page for exactly this file, which starts the download
@@ -734,15 +736,29 @@ public sealed class AsobuLauncher
                 && await fetchByHand(new BlockedDownload(
                         file.Listing.Title, file.Download.FileName, file.Download.Size, file.Download.Sha1, page, kept))
                     .ConfigureAwait(false))
-                return await SettleAsync(file.Source, file.Listing, file.Download, kept).ConfigureAwait(false);
+                return await SettleAsync(file.Source, file.Listing, file.Download, kept, needs, bar).ConfigureAwait(false);
         }
 
         return new ModInstallResult(null, null, withheld is not null);
 
+        // What else has to come, found before anything is fetched so the bar knows how much there is.
+        async Task<(IReadOnlyList<Dependency> Needs, InstallBar Bar)> PlanAsync(IModSource source, ModDownload download)
+        {
+            // A world brings nothing: it is unpacked and that is the end of it.
+            var needs = entry.Kind == ModKind.World
+                ? []
+                : await FindDependenciesAsync(source, instance, download.Requires, cancellationToken).ConfigureAwait(false);
+
+            return (needs, BarFor(progress, instance, Path.Combine(destination, download.FileName), download.Size, needs));
+        }
+
         // Everything after the file is in the folder, however it got there.
         async Task<ModInstallResult> SettleAsync(
-            IModSource source, ModListing listing, ModDownload download, string landed)
+            IModSource source, ModListing listing, ModDownload download, string landed,
+            IReadOnlyList<Dependency> needs, InstallBar bar)
         {
+            bar.Next();
+
             // A world is a folder to the game, so the zip is unpacked and then thrown away.
             if (entry.Kind == ModKind.World)
                 return UnpackAndTidy(landed, destination, download.FileName) is { } world
@@ -761,8 +777,7 @@ public sealed class AsobuLauncher
             // Dependencies go to mods/ whatever needed them: what a shader pack or a resource
             // pack cannot run without is a loader mod — Iris, or the mod whose blocks it retextures.
             var carried = await CarryDependenciesAsync(
-                source, instance, ModScanner.ModsDirectory(Paths, instance.Folder),
-                download.Requires, progress, cancellationToken).ConfigureAwait(false);
+                ModScanner.ModsDirectory(Paths, instance.Folder), needs, bar, cancellationToken).ConfigureAwait(false);
 
             return new ModInstallResult(download.FileName, listing.Provider, Dependencies: carried);
         }
@@ -792,16 +807,21 @@ public sealed class AsobuLauncher
 
         var landed = Path.Combine(directory, version.FileName);
 
+        var needs = kind == ModKind.World || ModSources.FirstOrDefault(s => s.Provider == version.Provider) is not { } source
+            ? []
+            : await FindDependenciesAsync(source, instance, version.Requires, cancellationToken).ConfigureAwait(false);
+        var bar = BarFor(progress, instance, landed, version.Size, needs);
+
         if (version.Url is { Length: > 0 } url)
         {
             Directory.CreateDirectory(directory);
 
             await _downloader.RunAsync(
                 [new DownloadTask(url, landed, version.Sha1, version.Size)],
-                progress, cancellationToken).ConfigureAwait(false);
+                bar, cancellationToken).ConfigureAwait(false);
         }
         // Only the author's page may serve it. Same arrangement as InstallModAsync's.
-        else if (!await FetchSameFileAsync(version.Sha1, version.Size, landed, progress, cancellationToken).ConfigureAwait(false)
+        else if (!await FetchSameFileAsync(version.Sha1, version.Size, landed, bar, cancellationToken).ConfigureAwait(false)
                  && (fetchByHand is null
                      || version.FileId is not { } fileId
                      || version.Sha1 is not { Length: > 0 }
@@ -812,6 +832,8 @@ public sealed class AsobuLauncher
         {
             return new ModInstallResult(null, null, Blocked: true);
         }
+
+        bar.Next();
 
         if (kind == ModKind.World)
             return UnpackAndTidy(landed, directory, version.FileName) is { } world
@@ -826,13 +848,8 @@ public sealed class AsobuLauncher
                 await ArtworkAsync((listed.Modrinth ?? listed.CurseForge)?.IconUrl, cancellationToken)
                     .ConfigureAwait(false));
 
-        var source = ModSources.FirstOrDefault(s => s.Provider == version.Provider);
-
-        var carried = source is null
-            ? []
-            : await CarryDependenciesAsync(
-                source, instance, ModScanner.ModsDirectory(Paths, instance.Folder),
-                version.Requires, progress, cancellationToken).ConfigureAwait(false);
+        var carried = await CarryDependenciesAsync(
+            ModScanner.ModsDirectory(Paths, instance.Folder), needs, bar, cancellationToken).ConfigureAwait(false);
 
         return new ModInstallResult(version.FileName, version.Provider, Dependencies: carried);
     }
@@ -1264,7 +1281,59 @@ public sealed class AsobuLauncher
     private const int DependencyLimit = 16;
 
     /// <summary>
-    /// Fetches what a mod will not run without, and what those need in turn. A mod that declares
+    /// One mod another won't run without, and where to get it. <paramref name="Url"/> is its own
+    /// address, or Modrinth's for the same file when the author withholds it on CurseForge.
+    /// </summary>
+    private sealed record Dependency(ModDownload Download, string Url);
+
+    /// <summary>
+    /// One bar over a mod and everything it brings, sized by all of it. The files are fetched one
+    /// after another, and a bar that filled and emptied for each never said when the install ends.
+    /// </summary>
+    private sealed class InstallBar(IProgress<DownloadProgress>? progress, long[] sizes) : IProgress<DownloadProgress>
+    {
+        private int _at;
+        private long _furthest;
+
+        public void Report(DownloadProgress file) => Say(file.Fraction, file.Current);
+
+        /// <summary>The current file is dealt with, whether it came or had to be left out.</summary>
+        public void Next()
+        {
+            _at++;
+            Say(0, "");
+        }
+
+        private void Say(double fraction, string name)
+        {
+            // A download that drops starts its file over; the bar waits for it rather than going back.
+            _furthest = Math.Max(_furthest, sizes.Take(_at).Sum() + (long)(sizes.ElementAtOrDefault(_at) * fraction));
+
+            progress?.Report(new DownloadProgress(_at, sizes.Length, _furthest, sizes.Sum(), name));
+        }
+    }
+
+    /// <summary>
+    /// The bar for a mod landing at <paramref name="landed"/> and what it needs. Files already there
+    /// count for nothing, or a small mod beside an installed Fabric API would jump from 4% to done.
+    /// </summary>
+    private InstallBar BarFor(
+        IProgress<DownloadProgress>? progress, Instance instance, string landed, long size, IReadOnlyList<Dependency> needs)
+    {
+        var mods = ModScanner.ModsDirectory(Paths, instance.Folder);
+
+        return new InstallBar(progress,
+        [
+            Left(landed, size),
+            .. needs.Select(need => Left(Path.Combine(mods, need.Download.FileName), need.Download.Size)),
+        ]);
+
+        static long Left(string path, long size) =>
+            Downloader.NeedsDownload(new DownloadTask("", path, Size: size)) ? size : 0;
+    }
+
+    /// <summary>
+    /// Finds what a mod will not run without, and what those need in turn. A mod that declares
     /// a dependency and arrives alone does not work, and the person who asked for it has no way
     /// of knowing which of the twenty things on the page was the missing one.
     ///
@@ -1272,19 +1341,64 @@ public sealed class AsobuLauncher
     /// nothing to CurseForge, and mixing the two would fetch the same library twice under two
     /// different file names.
     /// </summary>
-    private async Task<IReadOnlyList<string>> CarryDependenciesAsync(
+    private async Task<IReadOnlyList<Dependency>> FindDependenciesAsync(
         IModSource source,
         Instance instance,
-        string directory,
         IReadOnlyList<string> required,
-        IProgress<DownloadProgress>? progress,
         CancellationToken cancellationToken)
     {
-        if (required.Count == 0) return [];
-
-        var carried = new List<string>();
+        var found = new List<Dependency>();
         var seen = new HashSet<string>(required, StringComparer.OrdinalIgnoreCase);
         var pending = new Queue<(string Id, int Depth)>(required.Select(id => (id, 1)));
+
+        while (pending.Count > 0 && found.Count < DependencyLimit)
+        {
+            var (id, depth) = pending.Dequeue();
+
+            ModDownload? download;
+
+            try
+            {
+                download = await source
+                    .GetDownloadAsync(
+                        id, instance.MinecraftVersion, instance.Loader, cancellationToken: cancellationToken)
+                    .ConfigureAwait(false);
+            }
+            // A shop too slow to answer about this one is no reason to refuse the mod itself.
+            catch (Exception) when (!cancellationToken.IsCancellationRequested)
+            {
+                continue;
+            }
+
+            // No build for this instance, or an author who forbids third-party downloads. Said
+            // nowhere and thrown nowhere: the mod itself is in, and a missing dependency shows up
+            // as a mod that does not load, which is what it already would have been.
+            if (download is null) continue;
+
+            var url = download.Url is { Length: > 0 } own
+                ? own
+                : await SameFileAddressAsync(download.Sha1, cancellationToken).ConfigureAwait(false);
+            if (url is null) continue;
+
+            found.Add(new Dependency(download, url));
+
+            if (depth >= DependencyDepth) continue;
+
+            foreach (var next in download.Requires)
+                if (seen.Add(next))
+                    pending.Enqueue((next, depth + 1));
+        }
+
+        return found;
+    }
+
+    /// <summary>Fetches those into the mods folder, and names the ones that made it.</summary>
+    private async Task<IReadOnlyList<string>> CarryDependenciesAsync(
+        string directory, IReadOnlyList<Dependency> needs, InstallBar bar, CancellationToken cancellationToken)
+    {
+        if (needs.Count == 0) return [];
+
+        var carried = new List<string>();
 
         // What the mods folder holds before any of this arrives. A dependency that is already
         // installed at an older build has to be replaced rather than joined, exactly as the mod
@@ -1292,40 +1406,30 @@ public sealed class AsobuLauncher
         // nobody clicked for.
         var already = ModScanner.Scan(directory);
 
-        while (pending.Count > 0 && carried.Count < DependencyLimit)
+        foreach (var (download, url) in needs)
         {
-            var (id, depth) = pending.Dequeue();
-
-            var download = await source
-                .GetDownloadAsync(
-                    id, instance.MinecraftVersion, instance.Loader, cancellationToken: cancellationToken)
-                .ConfigureAwait(false);
-
-            // No build for this instance, or an author who forbids third-party downloads. Said
-            // nowhere and thrown nowhere: the mod itself is in, and a missing dependency shows up
-            // as a mod that does not load, which is what it already would have been.
-            if (download is null) continue;
-
             var landed = Path.Combine(directory, download.FileName);
 
-            if (download.Url is { Length: > 0 } url)
+            try
+            {
                 await _downloader.RunAsync(
                     [new DownloadTask(url, landed, download.Sha1, download.Size)],
-                    progress, cancellationToken).ConfigureAwait(false);
-            else if (!await FetchSameFileAsync(download.Sha1, download.Size, landed, progress, cancellationToken).ConfigureAwait(false))
+                    bar, cancellationToken).ConfigureAwait(false);
+            }
+            // Modrinth's copy of a withheld file is a bonus, so losing it only leaves this one out.
+            catch (Exception) when (download.Url is not { Length: > 0 } && !cancellationToken.IsCancellationRequested)
+            {
+                bar.Next();
                 continue;
+            }
+
+            bar.Next();
 
             // A dependency is only ever a mod, so the world guard never applies here — but it
             // costs nothing to go through the same door as everything else.
             RetirePreviousCopy(InstalledMods.OlderBuildOf(download.FileName, already), landed, ModKind.Mod);
 
             carried.Add(download.FileName);
-
-            if (depth >= DependencyDepth) continue;
-
-            foreach (var next in download.Requires)
-                if (seen.Add(next))
-                    pending.Enqueue((next, depth + 1));
         }
 
         return carried;
