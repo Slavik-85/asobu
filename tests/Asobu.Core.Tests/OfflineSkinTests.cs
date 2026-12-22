@@ -136,7 +136,47 @@ public class OfflineSkinTests : IDisposable
         var next = Png(64, 5);
         OfflineSkin.Save(_paths, Uuid, next, _oldSkin);
 
-        Assert.Equal(next, Entry(Dress(Uuid)!, Wide));
+        var jar = Dress(Uuid)!;
+
+        Assert.Equal(next, Entry(jar, Wide));
+        Assert.Single(Directory.GetFiles(Path.Combine(_paths.VersionDir("1.21.1"), "skins"), "*", SearchOption.AllDirectories));
+    }
+
+    /// <summary>Windows won't replace a jar a running game has open.</summary>
+    [Fact]
+    public void A_jar_that_cant_be_put_back_stops_only_accounts_with_a_skin_of_their_own()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+
+        Vanilla();
+        var built = Jar(Path.Combine(_paths.Libraries, "net/minecraft/client/1.21.1-1/client-1.21.1-1-extra.jar"), (Wide, Png(64, 9)));
+        OfflineSkin.Save(_paths, Uuid, _skin, _oldSkin);
+        Dress(Uuid, "forge", "52.1.0");
+
+        using (File.OpenRead(built))
+        {
+            Assert.Throws<InvalidOperationException>(() => Dress(null, "forge", "52.1.0"));
+            Assert.Null(Dress("an account that never picked one", "forge", "52.1.0"));
+        }
+
+        Assert.Null(Dress(null, "forge", "52.1.0"));
+        Assert.Equal(Png(64, 9), Entry(built, Wide));
+    }
+
+    [Fact]
+    public void A_loaders_jar_remembers_its_hash_from_before_the_skin()
+    {
+        Vanilla();
+        var built = Jar(Path.Combine(_paths.Libraries, "net/minecraft/client/1.21.1-1/client-1.21.1-1-extra.jar"), (Wide, Png(64, 9)));
+        var sha1 = Convert.ToHexString(System.Security.Cryptography.SHA1.HashData(File.ReadAllBytes(built)));
+        OfflineSkin.Save(_paths, Uuid, _skin, _oldSkin);
+
+        Assert.Null(OfflineSkin.OriginalSha1(built));
+
+        Dress(Uuid, "forge", "52.1.0");
+        Dress(null, "forge", "52.1.0");
+
+        Assert.Equal(sha1, OfflineSkin.OriginalSha1(built), ignoreCase: true);
     }
 
     /// <summary>1.7 stretches a 64×64 sheet over a 64×32 layout, so it gets the short one.</summary>
@@ -177,6 +217,19 @@ public class OfflineSkinTests : IDisposable
         var pack = Jar(Path.Combine(game, "resourcepacks", "asobu-skin.zip"), ("pack.mcmeta", [1]));
         OfflineSkin.RemovePack(game);
 
+        Assert.False(File.Exists(pack));
+    }
+
+    [Fact]
+    public void Launching_takes_the_old_pack_out_unless_it_is_the_only_skin_an_offline_account_has()
+    {
+        Vanilla();
+        var pack = Jar(Path.Combine(_paths.InstanceGameDir("i"), "resourcepacks", "asobu-skin.zip"), ("pack.mcmeta", [1]));
+
+        Dress(Uuid);
+        Assert.True(File.Exists(pack));
+
+        Dress(null);
         Assert.False(File.Exists(pack));
     }
 }

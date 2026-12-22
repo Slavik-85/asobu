@@ -655,7 +655,7 @@
                                    VerticalAlignment="Center" TextAlignment="Center"/>
                         <Border Grid.Column="7" Classes="modDivider"/>
                         <ToggleSwitch Grid.Column="8" IsChecked="{Binding IsEnabled}"
-                                      IsVisible="{Binding CanToggle}"
+                                      IsVisible="{Binding CanToggle}" IsEnabled="{Binding !IsUpdating}"
                                       HorizontalAlignment="Center"
                                       OnContent="" OffContent="" VerticalAlignment="Center"/>
                       </Grid>

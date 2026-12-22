@@ -3,6 +3,7 @@ using System.IO.Compression;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using Asobu.Core.Download;
+using Asobu.Core.Skins;
 
 namespace Asobu.Core.Minecraft;
 
@@ -269,8 +270,10 @@ public sealed class ForgeInstaller(AsobuPaths paths, Downloader downloader)
         if (!File.Exists(output.Key)) return false;
         if (output.Value.Length == 0) return true;
 
-        return Downloader.Sha1Async(output.Key).GetAwaiter().GetResult()
-            .Equals(output.Value, StringComparison.OrdinalIgnoreCase);
+        // A skin in it is no reason to build it again, least of all under a game that has it open.
+        return output.Value.Equals(OfflineSkin.OriginalSha1(output.Key), StringComparison.OrdinalIgnoreCase)
+            || Downloader.Sha1Async(output.Key).GetAwaiter().GetResult()
+                .Equals(output.Value, StringComparison.OrdinalIgnoreCase);
     }
 
     private static async Task RunAsync(

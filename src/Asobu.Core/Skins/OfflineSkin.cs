@@ -1,4 +1,6 @@
 using System.IO.Compression;
+using System.Security.Cryptography;
+using Asobu.Core.Download;
 using Asobu.Core.Instances;
 using Asobu.Core.Minecraft;
 
@@ -54,36 +56,60 @@ public static class OfflineSkin
     /// run in place of the downloaded one, or null to run that. A null uuid is an account with a
     /// skin of its own, which gets the original players back.
     /// </summary>
+    /// <exception cref="InvalidOperationException">
+    /// A running game holds a jar that still has an offline skin in it, and this account isn't offline.
+    /// </exception>
     public static string? Dress(AsobuPaths paths, VersionJson version, Instance instance, string? offlineUuid)
     {
+        var worn = offlineUuid is not null && File.Exists(SkinFile(paths, offlineUuid));
+
+        // An offline account that hasn't worn a skin since the pack went away keeps the pack: it's
+        // the only copy of the skin it has on.
+        if (worn || offlineUuid is null) RemovePack(paths.InstanceGameDir(instance.Folder));
+
         // Nobody here has ever worn one, so there is nothing to put on or take off.
         if (!Directory.Exists(Folder(paths))) return null;
 
         try
         {
             var original = paths.VersionJarFile(version.JarVersionId);
-            var worn = offlineUuid is not null && File.Exists(SkinFile(paths, offlineUuid));
             var wanted = Originals(original);
+            byte[] skin = [];
 
             if (worn)
             {
-                var skin = File.ReadAllBytes(SkinFile(paths, offlineUuid!));
+                skin = File.ReadAllBytes(SkinFile(paths, offlineUuid!));
                 var old = File.ReadAllBytes(OldSkinFile(paths, offlineUuid!));
 
                 wanted = wanted.ToDictionary(
                     pair => pair.Key, pair => SkinPng.Size(pair.Value).Height == 32 ? old : skin);
             }
 
-            foreach (var jar in LoaderJars(paths, instance)) TryWear(jar, jar, wanted);
+            // ForgeWrapper checks these against its own hashes on every start and rebuilds any that differ.
+            var held = !ForgeWrapper.IsWrapped(version)
+                       && LoaderJars(paths, instance).Select(jar => TryWear(jar, jar, wanted)).ToList().Contains(false);
+
+            if (held && offlineUuid is null)
+                throw new InvalidOperationException(
+                    $"An offline account's skin is still in files {instance.Name} shares with another instance. "
+                    + "Close any other Minecraft that's running, then start this one again.");
 
             if (!worn) return null;
 
-            // Under the same file name, which Forge matches on to keep this jar off its module path.
-            var copy = Path.Combine(
-                paths.VersionDir(version.JarVersionId), "skins", offlineUuid!, version.JarVersionId + ".jar");
+            // A folder per skin, so a new one never waits for a running game to let go of the last.
+            // The same file name in each, which Forge matches on to keep this jar off its module path.
+            var copies = Path.Combine(paths.VersionDir(version.JarVersionId), "skins", offlineUuid!);
+            var current = Convert.ToHexString(SHA1.HashData(skin))[..12];
+            var copy = Path.Combine(copies, current, version.JarVersionId + ".jar");
             Directory.CreateDirectory(Path.GetDirectoryName(copy)!);
 
             TryWear(original, copy, wanted);
+
+            foreach (var last in Directory.GetDirectories(copies).Where(path => Path.GetFileName(path) != current))
+            {
+                try { Directory.Delete(last, recursive: true); }
+                catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+            }
 
             return File.Exists(copy) ? copy : null;
         }
@@ -142,15 +168,16 @@ public static class OfflineSkin
 
     /// <summary>
     /// Writes <paramref name="jar"/> with the wanted players in it to <paramref name="destination"/>,
-    /// which may be the same file. Left as it is when a running game holds it open.
+    /// which may be the same file. False when it couldn't be, which is usually a running game
+    /// holding it open; it is left as it was.
     /// </summary>
-    private static void TryWear(string jar, string destination, Dictionary<string, byte[]> wanted)
+    private static bool TryWear(string jar, string destination, Dictionary<string, byte[]> wanted)
     {
         var building = destination + ".building";
 
         try
         {
-            if (File.Exists(destination) && Wears(destination, wanted)) return;
+            if (File.Exists(destination) && Wears(destination, wanted)) return true;
 
             // Built beside it and moved into place, so an interrupted launch never leaves half a jar.
             // Written out entry by entry: ZipArchiveMode.Update leaves empty entries in a form Java
@@ -177,14 +204,31 @@ public static class OfflineSkin
                 }
             }
 
+            if (jar == destination && !File.Exists(jar + OriginalSha1Suffix))
+                File.WriteAllText(jar + OriginalSha1Suffix, Downloader.Sha1Async(jar).GetAwaiter().GetResult());
+
             File.Move(building, destination, overwrite: true);
+
+            return true;
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException)
         {
             try { File.Delete(building); }
             catch (Exception held) when (held is IOException or UnauthorizedAccessException) { }
+
+            // A jar that isn't one never had a skin put in it.
+            return e is InvalidDataException;
         }
     }
+
+    private const string OriginalSha1Suffix = ".original-sha1";
+
+    /// <summary>
+    /// What a loader's jar hashed to before a skin first went in, or null if none has. Taking the
+    /// skin out puts the players back but not the same bytes, and Forge's installer goes by the hash.
+    /// </summary>
+    public static string? OriginalSha1(string jar) =>
+        File.Exists(jar + OriginalSha1Suffix) ? File.ReadAllText(jar + OriginalSha1Suffix) : null;
 
     /// <summary>Whether every default player this jar has is already the wanted one.</summary>
     private static bool Wears(string jar, Dictionary<string, byte[]> wanted)
@@ -219,7 +263,7 @@ public static class OfflineSkin
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
-            // No such folder, or in use by a running game. It will go next time.
+            // No such folder, or in use by a running game. The next launch tries again.
         }
     }
 }
