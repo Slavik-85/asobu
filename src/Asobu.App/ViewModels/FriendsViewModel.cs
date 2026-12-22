@@ -696,7 +696,7 @@ public partial class FriendsViewModel : ViewModelBase
         // answer, but it is better than a button that does nothing.
         _askJoin(
             $"Join {row.Name}",
-            picked => ReachAndJoinAsync(picked, world),
+            (picked, _) => ReachAndJoinAsync(picked, world),
             _ => Task.FromResult(SupportFor(world)),
             action: "Join");
     }

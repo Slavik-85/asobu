@@ -5,6 +5,7 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Asobu.Core;
+using Asobu.Core.Download;
 using Asobu.Core.Instances;
 using Asobu.Core.Mods;
 using CommunityToolkit.Mvvm.ComponentModel;
@@ -21,6 +22,7 @@ namespace Asobu.App.ViewModels;
 /// <param name="install">
 /// Does the installing, once an instance has been chosen. Returns null when the mod went in, or
 /// why it did not — a refusal is worth reading, and worth being able to try another instance for.
+/// Handed somewhere to report a download to, for the sheet's own bar.
 /// </param>
 /// <param name="support">
 /// Which versions and loaders the thing being installed has builds for, fetched when the sheet
@@ -37,7 +39,7 @@ namespace Asobu.App.ViewModels;
 /// </param>
 public delegate void AskInstall(
     string title,
-    Func<Instance, Task<string?>> install,
+    Func<Instance, IProgress<DownloadProgress>, Task<string?>> install,
     Func<CancellationToken, Task<ModSupport>> support,
     CatalogueMod? subject = null,
     string action = "Install");
@@ -78,7 +80,7 @@ public partial class InstallPickerViewModel(AsobuLauncher launcher, Action newIn
     /// <summary>Matches the sheet's slide in Asobu.axaml; keep the two in step.</summary>
     private const int SlideMilliseconds = 240;
 
-    private Func<Instance, Task<string?>>? _install;
+    private Func<Instance, IProgress<DownloadProgress>, Task<string?>>? _install;
     private IReadOnlyList<InstanceChoice> _all = [];
     private CancellationTokenSource? _checking;
 
@@ -106,6 +108,9 @@ public partial class InstallPickerViewModel(AsobuLauncher launcher, Action newIn
     [ObservableProperty] public partial bool IsOpen { get; set; }
     [ObservableProperty] public partial bool IsClosing { get; set; }
     [ObservableProperty] public partial bool IsInstalling { get; set; }
+
+    /// <summary>How far the download is, from 0 to 1. Zero for joining, which has none.</summary>
+    [ObservableProperty] public partial double Progress { get; set; }
     [ObservableProperty] public partial string? Notice { get; set; }
 
     /// <summary>While the build list is on its way, so the sheet can say why nothing is greyed yet.</summary>
@@ -124,7 +129,7 @@ public partial class InstallPickerViewModel(AsobuLauncher launcher, Action newIn
 
     public void Open(
         string title,
-        Func<Instance, Task<string?>> install,
+        Func<Instance, IProgress<DownloadProgress>, Task<string?>> install,
         Func<CancellationToken, Task<ModSupport>> support,
         CatalogueMod? subject = null,
         string action = "Install")
@@ -273,11 +278,13 @@ public partial class InstallPickerViewModel(AsobuLauncher launcher, Action newIn
         if (Chosen is not { } choice || _install is not { } install || IsInstalling) return;
 
         IsInstalling = true;
+        Progress = 0;
         Notice = null;
 
         try
         {
-            Notice = await install(choice.Instance);
+            Notice = await install(
+                choice.Instance, new Progress<DownloadProgress>(download => Progress = download.Fraction));
 
             // Closed on success only. A refusal — no build for this loader, an author who
             // forbids third-party downloads — stays on screen next to the list, so another

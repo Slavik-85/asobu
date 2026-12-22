@@ -596,8 +596,12 @@
                                     Command="{Binding $parent[ItemsControl].((vm:InstancesViewModel)DataContext).IgnoreUpdateCommand}"
                                     CommandParameter="{Binding}"/>
                           </StackPanel>
-                          <TextBlock Text="Updating&#x2026;" Classes="label" HorizontalAlignment="Center"
-                                     VerticalAlignment="Center" IsVisible="{Binding IsUpdating}"/>
+                          <StackPanel Spacing="5" HorizontalAlignment="Center" VerticalAlignment="Center"
+                                      IsVisible="{Binding IsUpdating}">
+                            <TextBlock Text="Updating&#x2026;" Classes="label" HorizontalAlignment="Center"/>
+                            <ProgressBar Classes="download" Width="130" Value="{Binding Progress}"
+                                         IsIndeterminate="{Binding !Progress}"/>
+                          </StackPanel>
                           <TextBlock Text="Updated" Classes="label" HorizontalAlignment="Center"
                                      VerticalAlignment="Center" Foreground="{DynamicResource Accent}"
                                      IsVisible="{Binding IsUpdated}"/>

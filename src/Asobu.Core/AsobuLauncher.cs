@@ -10,6 +10,7 @@ using Asobu.Core.Minecraft;
 using Asobu.Core.Mods;
 using Asobu.Core.Online;
 using Asobu.Core.Download;
+using Asobu.Core.Skins;
 
 namespace Asobu.Core;
 
@@ -530,8 +531,13 @@ public sealed class AsobuLauncher
             : null;
 
         progress?.Report(new InstallProgress("Starting Minecraft", 1));
+
+        var clientJar = await Task.Run(
+            () => OfflineSkin.Dress(Paths, version, instance, session.UserType == "legacy" ? session.Uuid : null),
+            cancellationToken).ConfigureAwait(false);
+
         var plan = _launchBuilder.Build(
-            version, instance, settings, session, javaExecutable, joinServer, sessionHosts);
+            version, instance, settings, session, javaExecutable, joinServer, sessionHosts, clientJar);
 
         // Every line the game prints passes the port watch on its way to whoever asked for it.
         // Hooked here rather than at the call sites so that opening a world to LAN is noticed
@@ -667,6 +673,7 @@ public sealed class AsobuLauncher
     public async Task<ModInstallResult> InstallModAsync(
         Instance instance, CatalogueMod entry,
         Func<BlockedDownload, Task<bool>>? fetchByHand = null,
+        IProgress<DownloadProgress>? progress = null,
         CancellationToken cancellationToken = default)
     {
         if (ModScanner.ContentDirectory(Paths, instance.Folder, entry.Kind) is not { } destination)
@@ -705,7 +712,7 @@ public sealed class AsobuLauncher
 
             await _downloader.RunAsync(
                 [new DownloadTask(url, landed, download.Sha1, download.Size)],
-                cancellationToken: cancellationToken).ConfigureAwait(false);
+                progress, cancellationToken).ConfigureAwait(false);
 
             return await SettleAsync(source, listing, download, landed).ConfigureAwait(false);
         }
@@ -714,7 +721,7 @@ public sealed class AsobuLauncher
         {
             var kept = Path.Combine(destination, file.Download.FileName);
 
-            if (await FetchSameFileAsync(file.Download.Sha1, file.Download.Size, kept, cancellationToken).ConfigureAwait(false))
+            if (await FetchSameFileAsync(file.Download.Sha1, file.Download.Size, kept, progress, cancellationToken).ConfigureAwait(false))
                 return (await SettleAsync(file.Source, file.Listing, file.Download, kept).ConfigureAwait(false))
                     with { From = ModProvider.Modrinth };
 
@@ -755,7 +762,7 @@ public sealed class AsobuLauncher
             // pack cannot run without is a loader mod — Iris, or the mod whose blocks it retextures.
             var carried = await CarryDependenciesAsync(
                 source, instance, ModScanner.ModsDirectory(Paths, instance.Folder),
-                download.Requires, cancellationToken).ConfigureAwait(false);
+                download.Requires, progress, cancellationToken).ConfigureAwait(false);
 
             return new ModInstallResult(download.FileName, listing.Provider, Dependencies: carried);
         }
@@ -775,6 +782,7 @@ public sealed class AsobuLauncher
         Instance instance, ModVersion version, ModKind kind = ModKind.Mod,
         CatalogueMod? project = null,
         Func<BlockedDownload, Task<bool>>? fetchByHand = null,
+        IProgress<DownloadProgress>? progress = null,
         CancellationToken cancellationToken = default)
     {
         if (ModScanner.ContentDirectory(Paths, instance.Folder, kind) is not { } directory)
@@ -790,10 +798,10 @@ public sealed class AsobuLauncher
 
             await _downloader.RunAsync(
                 [new DownloadTask(url, landed, version.Sha1, version.Size)],
-                cancellationToken: cancellationToken).ConfigureAwait(false);
+                progress, cancellationToken).ConfigureAwait(false);
         }
         // Only the author's page may serve it. Same arrangement as InstallModAsync's.
-        else if (!await FetchSameFileAsync(version.Sha1, version.Size, landed, cancellationToken).ConfigureAwait(false)
+        else if (!await FetchSameFileAsync(version.Sha1, version.Size, landed, progress, cancellationToken).ConfigureAwait(false)
                  && (fetchByHand is null
                      || version.FileId is not { } fileId
                      || version.Sha1 is not { Length: > 0 }
@@ -824,7 +832,7 @@ public sealed class AsobuLauncher
             ? []
             : await CarryDependenciesAsync(
                 source, instance, ModScanner.ModsDirectory(Paths, instance.Folder),
-                version.Requires, cancellationToken).ConfigureAwait(false);
+                version.Requires, progress, cancellationToken).ConfigureAwait(false);
 
         return new ModInstallResult(version.FileName, version.Provider, Dependencies: carried);
     }
@@ -858,7 +866,8 @@ public sealed class AsobuLauncher
     /// only means carrying on to the browser, or leaving a dependency out.
     /// </summary>
     private async Task<bool> FetchSameFileAsync(
-        string? sha1, long size, string destination, CancellationToken cancellationToken)
+        string? sha1, long size, string destination,
+        IProgress<DownloadProgress>? progress, CancellationToken cancellationToken)
     {
         if (await SameFileAddressAsync(sha1, cancellationToken).ConfigureAwait(false) is not { } url) return false;
 
@@ -866,7 +875,7 @@ public sealed class AsobuLauncher
         {
             await _downloader.RunAsync(
                 [new DownloadTask(url, destination, sha1, size)],
-                cancellationToken: cancellationToken).ConfigureAwait(false);
+                progress, cancellationToken).ConfigureAwait(false);
 
             return true;
         }
@@ -1268,6 +1277,7 @@ public sealed class AsobuLauncher
         Instance instance,
         string directory,
         IReadOnlyList<string> required,
+        IProgress<DownloadProgress>? progress,
         CancellationToken cancellationToken)
     {
         if (required.Count == 0) return [];
@@ -1301,8 +1311,8 @@ public sealed class AsobuLauncher
             if (download.Url is { Length: > 0 } url)
                 await _downloader.RunAsync(
                     [new DownloadTask(url, landed, download.Sha1, download.Size)],
-                    cancellationToken: cancellationToken).ConfigureAwait(false);
-            else if (!await FetchSameFileAsync(download.Sha1, download.Size, landed, cancellationToken).ConfigureAwait(false))
+                    progress, cancellationToken).ConfigureAwait(false);
+            else if (!await FetchSameFileAsync(download.Sha1, download.Size, landed, progress, cancellationToken).ConfigureAwait(false))
                 continue;
 
             // A dependency is only ever a mod, so the world guard never applies here — but it
@@ -1668,7 +1678,8 @@ public sealed class AsobuLauncher
     /// a failed download into a missing mod, which is worse than an out-of-date one.
     /// </summary>
     public async Task<ModSwapResult> ApplyUpdateAsync(
-        Instance instance, ModUpdate update, CancellationToken cancellationToken = default)
+        Instance instance, ModUpdate update,
+        IProgress<DownloadProgress>? progress = null, CancellationToken cancellationToken = default)
     {
         if (update.Url is not { Length: > 0 } url)
             return new ModSwapResult(null, null, "The author allows downloads from their page only.");
@@ -1676,9 +1687,14 @@ public sealed class AsobuLauncher
         var directory = ModScanner.ModsDirectory(Paths, instance.Folder);
         Directory.CreateDirectory(directory);
 
+        // Off before, off after: an update isn't a decision to start running the mod.
+        var fileName = update.Path.EndsWith(ModScanner.DisabledSuffix, StringComparison.OrdinalIgnoreCase)
+            ? update.ToFileName + ModScanner.DisabledSuffix
+            : update.ToFileName;
+
         await _downloader.RunAsync(
-            [new DownloadTask(url, Path.Combine(directory, update.ToFileName), update.Sha1, update.Size)],
-            cancellationToken: cancellationToken).ConfigureAwait(false);
+            [new DownloadTask(url, Path.Combine(directory, fileName), update.Sha1, update.Size)],
+            progress, cancellationToken).ConfigureAwait(false);
 
         try
         {
@@ -1686,11 +1702,11 @@ public sealed class AsobuLauncher
         }
         catch (IOException)
         {
-            return new ModSwapResult(update.ToFileName, null,
+            return new ModSwapResult(fileName, null,
                 $"Installed {update.ToFileName}, but could not remove {update.FromFileName}.");
         }
 
-        return new ModSwapResult(update.ToFileName, update.FromFileName, null);
+        return new ModSwapResult(fileName, update.FromFileName, null);
     }
 
     /// <summary>

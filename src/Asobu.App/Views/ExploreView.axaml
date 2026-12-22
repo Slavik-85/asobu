@@ -89,7 +89,12 @@
                         <TextBlock Text="Added" FontSize="12.5" FontWeight="Medium" Foreground="#FFFFFF"/>
                       </Border>
                       <Border Classes="heroBadge" IsVisible="{Binding Feature.Card.IsInstalling}">
-                        <TextBlock Text="Adding&#x2026;" FontSize="12.5" FontWeight="Medium" Foreground="#FFFFFF"/>
+                        <StackPanel Orientation="Horizontal" Spacing="8">
+                          <TextBlock Text="Adding&#x2026;" FontSize="12.5" FontWeight="Medium" Foreground="#FFFFFF"/>
+                          <ProgressBar Classes="download" Width="90" VerticalAlignment="Center"
+                                       Value="{Binding Feature.Card.Progress}"
+                                       IsIndeterminate="{Binding !Feature.Card.Progress}"/>
+                        </StackPanel>
                       </Border>
                       <Button Classes="heroGhost" Content="Open page"
                               Command="{Binding OpenPageCommand}" CommandParameter="{Binding Feature.Card}"/>
@@ -201,6 +206,8 @@
                                 CommandParameter="{Binding}"/>
                         <TextBlock Text="Adding&#x2026;" Classes="label" HorizontalAlignment="Center"
                                    IsVisible="{Binding IsInstalling}"/>
+                        <ProgressBar Classes="download" Value="{Binding Progress}" IsIndeterminate="{Binding !Progress}"
+                                     IsVisible="{Binding IsInstalling}"/>
                         <Border Classes="badge" HorizontalAlignment="Center" IsVisible="{Binding IsInstalled}">
                           <TextBlock Text="Added" FontSize="11" Foreground="{DynamicResource Accent}"/>
                         </Border>

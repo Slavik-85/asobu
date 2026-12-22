@@ -168,6 +168,8 @@
                                 CommandParameter="{Binding}"/>
                         <TextBlock Text="Adding&#x2026;" Classes="label" HorizontalAlignment="Center"
                                    IsVisible="{Binding IsInstalling}"/>
+                        <ProgressBar Classes="download" Value="{Binding Progress}" IsIndeterminate="{Binding !Progress}"
+                                     IsVisible="{Binding IsInstalling}"/>
                         <Border Classes="badge" HorizontalAlignment="Center" IsVisible="{Binding IsInstalled}">
                           <TextBlock Text="Added" FontSize="11" Foreground="{DynamicResource Accent}"/>
                         </Border>

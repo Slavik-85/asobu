@@ -47,6 +47,9 @@ public partial class ModCard(CatalogueMod mod) : ViewModelBase
 
     [ObservableProperty] public partial bool IsInstalling { get; set; }
     [ObservableProperty] public partial bool IsInstalled { get; set; }
+
+    /// <summary>How far the download is, from 0 to 1. Zero until there is one to measure.</summary>
+    [ObservableProperty] public partial double Progress { get; set; }
     [ObservableProperty] public partial string? Notice { get; set; }
 
     public bool HasIcon => Icon is not null;
@@ -832,7 +835,7 @@ public partial class ExploreViewModel(
 
         askInstall(
             $"Install {card.Title}",
-            instance => ModInstall.RunAsync(launcher, instance, card),
+            (instance, progress) => ModInstall.RunAsync(launcher, instance, card, progress),
             // Every build this mod has, so the sheet can say which instances can take it.
             async token => ModSupport.From(await launcher.Mods.GetVersionsAsync(card.Mod, token)),
             card.Mod);

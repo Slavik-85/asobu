@@ -587,7 +587,7 @@ public partial class BrowseViewModel(
 
         askInstall(
             $"Install {card.Title}",
-            instance => ModInstall.RunAsync(launcher, instance, card),
+            (instance, progress) => ModInstall.RunAsync(launcher, instance, card, progress),
             // Every build this mod has, so the sheet can say which instances can take it.
             async token => ModSupport.From(await launcher.Mods.GetVersionsAsync(card.Mod, token)),
             card.Mod);

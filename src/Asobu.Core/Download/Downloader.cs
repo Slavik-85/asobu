@@ -53,7 +53,8 @@ public sealed class Downloader(HttpClient http, int parallelism = 32)
             new ParallelOptions { MaxDegreeOfParallelism = parallelism, CancellationToken = cancellationToken },
             async (task, token) =>
             {
-                await DownloadOneAsync(task, token).ConfigureAwait(false);
+                // On its own a file has no "3 of 40" to show, so its bytes are the progress.
+                await DownloadOneAsync(task, pending.Length == 1 ? progress : null, token).ConfigureAwait(false);
 
                 var doneCount = Interlocked.Increment(ref completed);
                 var doneBytes = Interlocked.Add(ref completedBytes, task.Size);
@@ -95,7 +96,8 @@ public sealed class Downloader(HttpClient http, int parallelism = 32)
         return task.Size > 0 && file.Length != task.Size;
     }
 
-    private async Task DownloadOneAsync(DownloadTask task, CancellationToken cancellationToken)
+    private async Task DownloadOneAsync(
+        DownloadTask task, IProgress<DownloadProgress>? progress, CancellationToken cancellationToken)
     {
         Directory.CreateDirectory(Path.GetDirectoryName(task.Destination)!);
         var partial = task.Destination + ".part";
@@ -112,7 +114,9 @@ public sealed class Downloader(HttpClient http, int parallelism = 32)
 
                     await using var source = await response.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
                     await using var destination = File.Create(partial);
-                    await source.CopyToAsync(destination, cancellationToken).ConfigureAwait(false);
+                    await CopyAsync(
+                        source, destination, response.Content.Headers.ContentLength ?? task.Size,
+                        Path.GetFileName(task.Destination), progress, cancellationToken).ConfigureAwait(false);
                 }
 
                 if (task.Sha1 is { Length: > 0 } expected)
@@ -136,6 +140,33 @@ public sealed class Downloader(HttpClient http, int parallelism = 32)
                 TryDelete(partial);
                 throw;
             }
+        }
+    }
+
+    /// <summary>Copies a download to disk, reporting once per percent rather than once per read.</summary>
+    private static async Task CopyAsync(
+        Stream source, Stream destination, long length, string name,
+        IProgress<DownloadProgress>? progress, CancellationToken cancellationToken)
+    {
+        if (progress is null || length <= 0)
+        {
+            await source.CopyToAsync(destination, cancellationToken).ConfigureAwait(false);
+            return;
+        }
+
+        var buffer = new byte[81920];
+        var copied = 0L;
+        var reported = -1L;
+
+        while (await source.ReadAsync(buffer, cancellationToken).ConfigureAwait(false) is var read and > 0)
+        {
+            await destination.WriteAsync(buffer.AsMemory(0, read), cancellationToken).ConfigureAwait(false);
+            copied += read;
+
+            if (copied * 100 / length is var percent && percent == reported) continue;
+
+            reported = percent;
+            progress.Report(new DownloadProgress(0, 1, copied, length, name));
         }
     }
 

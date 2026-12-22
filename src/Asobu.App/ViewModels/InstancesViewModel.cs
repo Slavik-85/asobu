@@ -9,6 +9,7 @@ using System.Threading.Tasks;
 using Asobu.Core;
 using Asobu.Core.Accounts;
 using Asobu.Core.Diagnostics;
+using Asobu.Core.Download;
 using Asobu.Core.Instances;
 using Asobu.Core.Java;
 using Asobu.Core.Launch;
@@ -4311,12 +4312,17 @@ public partial class InstancesViewModel : ViewModelBase
         if (row.Update is not { } update || row.IsUpdating) return;
 
         row.IsUpdating = true;
+        row.Progress = 0;
         row.Error = null;
         UpdatesChanged();
 
         try
         {
-            var result = await _launcher.ApplyUpdateAsync(instance, update);
+            // The row's path rather than the one the check saw: switching a mod on or off since
+            // has renamed its file.
+            var result = await _launcher.ApplyUpdateAsync(
+                instance, update with { Path = row.Path },
+                new Progress<DownloadProgress>(download => row.Progress = download.Fraction));
 
             if (!result.Swapped)
             {

@@ -96,6 +96,9 @@ public partial class ModRowViewModel : ViewModelBase
     [ObservableProperty] public partial AsobuLauncher.ModUpdate? Update { get; set; }
 
     [ObservableProperty] public partial bool IsUpdating { get; set; }
+
+    /// <summary>How far the update's download is, from 0 to 1.</summary>
+    [ObservableProperty] public partial double Progress { get; set; }
     [ObservableProperty] public partial bool IsUpdated { get; set; }
 
     /// <summary>

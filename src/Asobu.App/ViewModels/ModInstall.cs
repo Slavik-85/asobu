@@ -3,6 +3,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Avalonia.Threading;
 using Asobu.Core;
+using Asobu.Core.Download;
 using Asobu.Core.Instances;
 using Asobu.Core.Mods;
 
@@ -19,11 +20,14 @@ public static class ModInstall
     /// Null when the mod went in. Otherwise why it did not — returned as well as written on the
     /// card, so a sheet that asked for the instance can say so and stay open for another go.
     /// </summary>
-    public static async Task<string?> RunAsync(AsobuLauncher launcher, Instance? instance, ModCard? card)
+    /// <param name="sheet">That sheet's own bar, which covers the card's while it is open.</param>
+    public static async Task<string?> RunAsync(
+        AsobuLauncher launcher, Instance? instance, ModCard? card, IProgress<DownloadProgress>? sheet = null)
     {
         if (card is null || instance is null || card.IsInstalling) return null;
 
         card.IsInstalling = true;
+        card.Progress = 0;
         card.Notice = null;
 
         try
@@ -35,7 +39,12 @@ public static class ModInstall
                     card.Notice = "The author only allows CurseForge's site, so it's downloading in your browser. It goes in once it lands.");
 
                 return FetchByHandAsync(item);
-            });
+            },
+            new Progress<DownloadProgress>(download =>
+            {
+                card.Progress = download.Fraction;
+                sheet?.Report(download);
+            }));
 
             if (result.Installed)
             {

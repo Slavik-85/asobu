@@ -4,6 +4,7 @@ using System.Net.Http;
 using System.Threading;
 using System.Threading.Tasks;
 using Asobu.Core;
+using Asobu.Core.Download;
 using Asobu.Core.Instances;
 using Asobu.Core.Mods;
 using Avalonia.Threading;
@@ -394,7 +395,7 @@ public partial class MainViewModel : ViewModelBase
     /// </summary>
     private void AskInstall(
         string title,
-        Func<Instance, Task<string?>> install,
+        Func<Instance, IProgress<DownloadProgress>, Task<string?>> install,
         Func<CancellationToken, Task<ModSupport>> support,
         CatalogueMod? subject = null,
         string action = "Install") =>

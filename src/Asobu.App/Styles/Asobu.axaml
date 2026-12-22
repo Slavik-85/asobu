@@ -801,6 +801,13 @@
     <Setter Property="Foreground" Value="{DynamicResource Accent}"/>
     <Setter Property="Background" Value="{DynamicResource SurfaceAlt}"/>
   </Style>
+  <!-- Under the word "Adding", in whatever width its button had. -->
+  <Style Selector="ProgressBar.download">
+    <Setter Property="Maximum" Value="1"/>
+    <Setter Property="MinWidth" Value="0"/>
+    <Setter Property="Height" Value="4"/>
+    <Setter Property="CornerRadius" Value="2"/>
+  </Style>
   <Style Selector="ComboBox">
     <Setter Property="ctrl:AnimatedDropdown.Enabled" Value="True"/>
     <Setter Property="CornerRadius" Value="11"/>

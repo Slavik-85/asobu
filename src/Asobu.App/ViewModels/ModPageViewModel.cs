@@ -6,6 +6,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Asobu.App.Controls;
 using Asobu.Core;
+using Asobu.Core.Download;
 using Asobu.Core.Instances;
 using Asobu.Core.Minecraft;
 using Asobu.Core.Mods;
@@ -151,6 +152,9 @@ public partial class ModVersionRow(ModVersion version) : ViewModelBase
     public bool ByHand { get; init; }
 
     [ObservableProperty] public partial bool IsInstalling { get; set; }
+
+    /// <summary>How far the download is, from 0 to 1. Zero until there is one to measure.</summary>
+    [ObservableProperty] public partial double Progress { get; set; }
     [ObservableProperty] public partial string? Notice { get; set; }
 
     public bool HasNotice => Notice is { Length: > 0 };
@@ -525,9 +529,9 @@ public partial class ModPageViewModel(
 
         askInstall(
             $"Install {card.Title}",
-            async instance =>
+            async (instance, progress) =>
             {
-                var notice = await ModInstall.RunAsync(launcher, instance, card);
+                var notice = await ModInstall.RunAsync(launcher, instance, card, progress);
                 Refresh();
 
                 return notice;
@@ -720,14 +724,16 @@ public partial class ModPageViewModel(
         // version, so only the instances it was published for can take it.
         askInstall(
             $"Install {row.Name}",
-            instance => InstallVersionAsync(instance, row),
+            (instance, progress) => InstallVersionAsync(instance, row, progress),
             _ => Task.FromResult(ModSupport.From([row.Version])),
             Card?.Mod);
     }
 
-    private async Task<string?> InstallVersionAsync(Instance instance, ModVersionRow row)
+    private async Task<string?> InstallVersionAsync(
+        Instance instance, ModVersionRow row, IProgress<DownloadProgress>? sheet = null)
     {
         row.IsInstalling = true;
+        row.Progress = 0;
         row.Notice = null;
 
         try
@@ -739,7 +745,12 @@ public partial class ModPageViewModel(
                 {
                     Dispatcher.UIThread.Post(() => row.Notice = "The author only allows CurseForge's site, so it's downloading in your browser. It goes in once it lands.");
                     return ModInstall.FetchByHandAsync(item);
-                });
+                },
+                new Progress<DownloadProgress>(download =>
+                {
+                    row.Progress = download.Fraction;
+                    sheet?.Report(download);
+                }));
 
             if (result.Installed)
             {

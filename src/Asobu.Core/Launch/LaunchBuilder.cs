@@ -34,13 +34,14 @@ public sealed partial class LaunchBuilder(AsobuPaths paths, MinecraftInstaller i
         MinecraftSession session,
         string javaExecutable,
         string? joinServer = null,
-        SessionUpstreams? sessionHosts = null)
+        SessionUpstreams? sessionHosts = null,
+        string? clientJar = null)
     {
         var platform = RuleContext.Current;
         var gameDirectory = paths.InstanceGameDir(instance.Folder);
         Directory.CreateDirectory(gameDirectory);
 
-        var classpath = string.Join(Path.PathSeparator, installer.BuildClasspath(version, platform));
+        var classpath = string.Join(Path.PathSeparator, installer.BuildClasspath(version, platform, clientJar));
         var assetsRoot = UsesLegacyAssets(version) ? installer.VirtualAssetsDir(version) : paths.Assets;
 
         var values = new Dictionary<string, string>(StringComparer.Ordinal)
@@ -87,6 +88,10 @@ public sealed partial class LaunchBuilder(AsobuPaths paths, MinecraftInstaller i
             $"-Xms{floor}M",
             $"-Xmx{ceiling}M",
         };
+
+        // Forge up to 1.12.2 refuses to start on a client jar without Mojang's signature, which one
+        // with a skin put in it no longer has.
+        if (clientJar is not null) arguments.Add("-Dfml.ignoreInvalidMinecraftCertificates=true");
 
         // Where the game asks whether a player is who they say they are. Pointed at Asobu's own
         // stand-in so a friend without a Microsoft account can be let into a world — see

@@ -63,6 +63,8 @@
                         Command="{Binding DownloadCommand}"/>
                 <TextBlock Text="Adding&#x2026;" Classes="label" HorizontalAlignment="Center"
                            IsVisible="{Binding Card.IsInstalling}"/>
+                <ProgressBar Classes="download" Value="{Binding Card.Progress}" IsIndeterminate="{Binding !Card.Progress}"
+                             IsVisible="{Binding Card.IsInstalling}"/>
                 <Border Classes="badge" HorizontalAlignment="Center"
                         IsVisible="{Binding Card.IsInstalled}">
                   <TextBlock Text="Added" FontSize="11" Foreground="{DynamicResource Accent}"/>
@@ -193,6 +195,8 @@
                                  in the row's notice instead. -->
                             <TextBlock Text="Adding&#x2026;" Classes="label" HorizontalAlignment="Center"
                                        IsVisible="{Binding IsInstalling}"/>
+                            <ProgressBar Classes="download" Value="{Binding Progress}" IsIndeterminate="{Binding !Progress}"
+                                         Margin="0,5,0,0" IsVisible="{Binding IsInstalling}"/>
                           </StackPanel>
                         </Grid>
                       </Border>

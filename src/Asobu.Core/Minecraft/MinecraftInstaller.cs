@@ -92,7 +92,8 @@ public sealed class MinecraftInstaller(HttpClient http, AsobuPaths paths, Mojang
     }
 
     /// <summary>Everything the JVM needs on -cp, in version-JSON order.</summary>
-    public IReadOnlyList<string> BuildClasspath(VersionJson version, RuleContext platform)
+    /// <param name="clientJar">Run in place of the downloaded client: an offline account's copy, with its skin in.</param>
+    public IReadOnlyList<string> BuildClasspath(VersionJson version, RuleContext platform, string? clientJar = null)
     {
         var allowed = version.Libraries.Where(l => RuleEvaluator.Allows(l, platform)).ToList();
 
@@ -112,7 +113,7 @@ public sealed class MinecraftInstaller(HttpClient http, AsobuPaths paths, Mojang
                             || (l.Downloads?.Artifact is not null && !plain.Contains(Maven.ArtifactKey(l.Name))))
                 .Select(LibraryFile)
                 .Distinct(StringComparer.OrdinalIgnoreCase),
-            paths.VersionJarFile(version.JarVersionId),
+            clientJar ?? paths.VersionJarFile(version.JarVersionId),
         ];
     }
 

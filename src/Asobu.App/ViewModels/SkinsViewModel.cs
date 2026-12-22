@@ -776,9 +776,9 @@ public partial class SkinsViewModel : ViewModelBase
         { Kind: AccountKind.Microsoft } account => $"Puts it on {account.Username}'s Microsoft account.",
 
         // Offline accounts get it locally instead: the game has no skin to fetch for them, so
-        // the one it falls back to is replaced in every instance.
-        _ => "Offline accounts get it locally — Asobu puts it in your instances as a resource "
-             + "pack, so you see it yourself. Other players won't.",
+        // the one it falls back to is replaced.
+        _ => "Offline accounts get it locally — Asobu puts it in Minecraft's own files, so you "
+             + "see it yourself. Other players won't.",
     };
 
     /// <summary>
@@ -787,9 +787,8 @@ public partial class SkinsViewModel : ViewModelBase
     /// </summary>
     public string? LocalNote => _accounts.Active is { Kind: AccountKind.Microsoft }
         ? null
-        : "The local copy is an ordinary resource pack named asobu-skin. It only shows where the "
-          + "game would otherwise draw the default player, so anyone else whose skin fails to load "
-          + "appears wearing it too. Turn it off in the game's resource pack list to stop that.";
+        : "It replaces the default player, so anyone else whose skin fails to load appears "
+          + "wearing it too. Only while you play on this account.";
 
     /// <summary>Puts what the figure is wearing onto the signed-in account.</summary>
     [RelayCommand]
@@ -813,7 +812,7 @@ public partial class SkinsViewModel : ViewModelBase
         // and a local copy as well would dress every player whose skin failed to load as you.
         if (account.Kind != AccountKind.Microsoft)
         {
-            Status = WearLocally(png);
+            WearLocally(account, png);
             IsBusy = false;
             return;
         }
@@ -853,57 +852,36 @@ public partial class SkinsViewModel : ViewModelBase
     }
 
     /// <summary>
-    /// Wears a skin without Mojang, by putting it in the instances as the default player.
-    ///
-    /// Every instance rather than one, because the skin belongs to the person rather than to a
-    /// world — and because being asked which instance you would like to look like yourself in is
-    /// a strange question.
+    /// Wears a skin without Mojang, by keeping it for the launcher to put into Minecraft's own
+    /// files as the default player whenever this account starts an instance.
     /// </summary>
-    private string? WearLocally(byte[] png)
+    private void WearLocally(Account account, byte[] png)
     {
-        var instances = _launcher.Instances.LoadAll();
-
-        if (instances.Count == 0) return null;
-
-        var done = 0;
-        string? failed = null;
-
-        foreach (var instance in instances)
+        try
         {
-            try
-            {
-                var gameDir = _launcher.Paths.InstanceGameDir(instance.Folder);
+            SkinPng.Validate(png);
+            if (ReadSheet(png) is not { } sheet) throw new SkinException("That skin can't be read.");
 
-                SkinPack.Write(gameDir, png, instance.MinecraftVersion);
-                SkinPack.Enable(gameDir);
+            // Before 1.8 a skin was the top half of today's sheet.
+            OfflineSkin.Save(_launcher.Paths, account.Uuid, Png(sheet), Png(sheet[..(64 * 32)]));
+            ForgetLocalCopies();
 
-                done++;
-            }
-            catch (Exception e) when (e is IOException or SkinException or UnauthorizedAccessException)
-            {
-                failed ??= e.Message;
-            }
+            Status = "Wearing it. It shows next time you start an instance.";
         }
-
-        if (done == 0)
+        catch (Exception e) when (e is IOException or SkinException or UnauthorizedAccessException)
         {
-            Error = failed;
-            return null;
+            Error = e.Message;
         }
-
-        return $"Wearing it in {done} instance{(done == 1 ? "" : "s")} — it shows next time each one starts.";
     }
 
     /// <summary>
-    /// Takes the local copy back out of every instance. Older builds put one in for Microsoft
-    /// accounts too, and it would go on dressing every player whose skin fails to load in a skin
-    /// that is no longer this one. Packs belong to instances rather than accounts, so one an
-    /// offline account put there goes as well; wearing a skin on that account puts it back.
+    /// Takes out the resource packs older builds put in the instances to do this, which would go
+    /// on covering every default player with a skin that is no longer this one.
     /// </summary>
     private void ForgetLocalCopies()
     {
         foreach (var instance in _launcher.Instances.LoadAll())
-            SkinPack.Remove(_launcher.Paths.InstanceGameDir(instance.Folder));
+            OfflineSkin.RemovePack(_launcher.Paths.InstanceGameDir(instance.Folder));
     }
 
     // ---- Browse ----
@@ -1511,27 +1489,9 @@ public partial class SkinsViewModel : ViewModelBase
     {
         try
         {
-            using var skin = SKBitmap.Decode(png);
-            if (skin is null) return;
+            if (ReadSheet(png) is not { } sheet) return;
 
-            Array.Clear(Editor);
-
-            for (var y = 0; y < Math.Min(64, skin.Height); y++)
-            for (var x = 0; x < Math.Min(64, skin.Width); x++)
-            {
-                var c = skin.GetPixel(x, y);
-                Editor[y * 64 + x] = ((uint)c.Alpha << 24) | ((uint)c.Red << 16) | ((uint)c.Green << 8) | c.Blue;
-            }
-
-            // A skin from before 1.8 is only half a sheet: it has no left arm or left leg of its
-            // own, and the game draws those by mirroring the right ones. The editor's sheet is
-            // always the full size, so without filling them in the two limbs the file never had
-            // would simply be missing from the figure — which is exactly what they looked like.
-            if (skin.Height < 64)
-            {
-                MirrorLimb(40, 16, 32, 48);
-                MirrorLimb(0, 16, 16, 48);
-            }
+            sheet.CopyTo(Editor, 0);
 
             _undo.Clear();
             _redo.Clear();
@@ -1546,6 +1506,34 @@ public partial class SkinsViewModel : ViewModelBase
         }
     }
 
+    /// <summary>A skin as a full 64×64 sheet, whichever size it came in. Null if it isn't a picture.</summary>
+    private static uint[]? ReadSheet(byte[] png)
+    {
+        using var skin = SKBitmap.Decode(png);
+        if (skin is null) return null;
+
+        var sheet = new uint[64 * 64];
+
+        for (var y = 0; y < Math.Min(64, skin.Height); y++)
+        for (var x = 0; x < Math.Min(64, skin.Width); x++)
+        {
+            var c = skin.GetPixel(x, y);
+            sheet[y * 64 + x] = ((uint)c.Alpha << 24) | ((uint)c.Red << 16) | ((uint)c.Green << 8) | c.Blue;
+        }
+
+        // A skin from before 1.8 is only half a sheet: it has no left arm or left leg of its
+        // own, and the game draws those by mirroring the right ones. The sheet is always the
+        // full size, so without filling them in the two limbs the file never had would simply
+        // be missing from the figure — which is exactly what they looked like.
+        if (skin.Height < 64)
+        {
+            MirrorLimb(sheet, 40, 16, 32, 48);
+            MirrorLimb(sheet, 0, 16, 16, 48);
+        }
+
+        return sheet;
+    }
+
     /// <summary>
     /// Copies a limb to the other side of the body, the way the game mirrors one.
     ///
@@ -1553,7 +1541,7 @@ public partial class SkinsViewModel : ViewModelBase
     /// face reads the other way along, so it is done face by face rather than by flipping the
     /// block. Every limb is four wide and four deep, which is what the offsets below assume.
     /// </summary>
-    private void MirrorLimb(int sx, int sy, int dx, int dy)
+    private static void MirrorLimb(uint[] sheet, int sx, int sy, int dx, int dy)
     {
         const int w = 4, d = 4, h = 12;
 
@@ -1587,7 +1575,7 @@ public partial class SkinsViewModel : ViewModelBase
             if (fromX is < 0 or >= 64 || fromY is < 0 or >= 64) return;
             if (toX is < 0 or >= 64 || toY is < 0 or >= 64) return;
 
-            Editor[toY * 64 + toX] = Editor[fromY * 64 + fromX];
+            sheet[toY * 64 + toX] = sheet[fromY * 64 + fromX];
         }
     }
 
@@ -1626,10 +1614,13 @@ public partial class SkinsViewModel : ViewModelBase
         return shown;
     }
 
-    private byte[] EditorPng()
+    private byte[] EditorPng() => Png(Editor);
+
+    /// <summary>A sheet, or the top of one, as a PNG. Always 64 wide.</summary>
+    private static byte[] Png(uint[] argb)
     {
-        using var bitmap = new SKBitmap(new SKImageInfo(64, 64, SKColorType.Bgra8888, SKAlphaType.Unpremul));
-        var bytes = Bgra(Editor);
+        using var bitmap = new SKBitmap(new SKImageInfo(64, argb.Length / 64, SKColorType.Bgra8888, SKAlphaType.Unpremul));
+        var bytes = Bgra(argb);
 
         Marshal.Copy(bytes, 0, bitmap.GetPixels(), bytes.Length);
 
