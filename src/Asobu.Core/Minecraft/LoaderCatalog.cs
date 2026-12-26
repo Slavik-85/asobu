@@ -42,6 +42,18 @@ public sealed partial class LoaderCatalog(HttpClient http)
     private HashSet<string>? _forgeArtifacts;
     private IReadOnlyList<string>? _neoForgeVersions;
 
+    private bool _forgeFailed;
+    private bool _neoForgeFailed;
+
+    /// <summary>
+    /// Whether the last lookup got no answer, as opposed to the answer "none". Never true once the
+    /// list is held: two lookups can overlap, and the one that failed may finish last.
+    /// </summary>
+    public bool ForgeUnreachable => _forgeFailed && _forgePromos is null;
+
+    /// <inheritdoc cref="ForgeUnreachable"/>
+    public bool NeoForgeUnreachable => _neoForgeFailed && _neoForgeVersions is null;
+
     /// <summary>
     /// Forge's recommended build for a Minecraft version, falling back to the latest. Recommended
     /// is what Forge itself points people at, and is usually the one mods are built against.
@@ -102,13 +114,16 @@ public sealed partial class LoaderCatalog(HttpClient http)
     }
 
     /// <summary>
-    /// NeoForge's newest build for a Minecraft version. Its version numbers drop the leading "1."
-    /// and track the game: Minecraft 1.21.1 is served by NeoForge 21.1.x. That scheme only starts
-    /// at 1.20.2, so anything older simply has no NeoForge.
+    /// NeoForge's newest build for a Minecraft version, whose number its own is built from. That
+    /// scheme only starts at 1.20.2, so anything older simply has no NeoForge.
     /// </summary>
     public async Task<string?> GetNeoForgeVersionAsync(string gameVersion, CancellationToken cancellationToken = default)
     {
-        if (NeoForgePrefix(gameVersion) is not { } prefix) return null;
+        if (NeoForgePrefix(gameVersion) is not { } prefix)
+        {
+            _neoForgeFailed = false;
+            return null;
+        }
 
         var versions = await GetNeoForgeVersionsAsync(cancellationToken).ConfigureAwait(false);
 
@@ -138,54 +153,46 @@ public sealed partial class LoaderCatalog(HttpClient http)
             : $"{NeoForgeMaven}{bare}/neoforge-{bare}-installer.jar";
     }
 
-    /// <summary>"1.21.1" becomes "21.1.", "1.21" becomes "21.0.". Anything else has no mapping.</summary>
-    private static string? NeoForgePrefix(string gameVersion)
+    /// <summary>
+    /// "1.21.1" becomes "21.1.", "1.21" becomes "21.0.". Since Minecraft dropped the leading "1."
+    /// NeoForge keeps the whole number: "26.3" becomes "26.3.0.", "26.4.1" becomes "26.4.1.".
+    /// Anything else, a snapshot included, has no mapping.
+    /// </summary>
+    internal static string? NeoForgePrefix(string gameVersion)
     {
         var parts = gameVersion.Split('.');
-        if (parts.Length is < 2 or > 3 || parts[0] != "1") return null;
-        if (!int.TryParse(parts[1], out var minor)) return null;
+        if (parts.Length is < 2 or > 3 || !parts.All(part => int.TryParse(part, out _))) return null;
 
         var patch = parts.Length == 3 ? parts[2] : "0";
-        return int.TryParse(patch, out _) ? $"{minor}.{patch}." : null;
+        return parts[0] == "1" ? $"{parts[1]}.{patch}." : $"{parts[0]}.{parts[1]}.{patch}.";
     }
 
     private async Task<Dictionary<string, string>> GetForgePromosAsync(CancellationToken cancellationToken)
     {
         if (_forgePromos is not null) return _forgePromos;
 
-        try
-        {
-            await using var stream = await http.GetStreamAsync(ForgePromotionsUrl, cancellationToken).ConfigureAwait(false);
-            var document = await JsonSerializer
-                .DeserializeAsync<ForgePromotions>(stream, MojangJson.Options, cancellationToken)
-                .ConfigureAwait(false);
+        var (document, _) = await LoaderService
+            .AskAsync<ForgePromotions>(http, ForgePromotionsUrl, cancellationToken)
+            .ConfigureAwait(false);
 
-            return _forgePromos = document?.Promos ?? [];
-        }
-        catch (Exception e) when (e is HttpRequestException or JsonException)
-        {
-            // Forge being unreachable means "no Forge offered", not a broken version picker.
-            return _forgePromos = [];
-        }
+        // One fixed page, so nothing back is never "none". Remembered only when it answered, or a
+        // moment's bad connection would hide Forge until Asobu was restarted.
+        _forgeFailed = document?.Promos is null;
+
+        return document?.Promos is { } promos ? _forgePromos = promos : [];
     }
 
     private async Task<IReadOnlyList<string>> GetNeoForgeVersionsAsync(CancellationToken cancellationToken)
     {
         if (_neoForgeVersions is not null) return _neoForgeVersions;
 
-        try
-        {
-            await using var stream = await http.GetStreamAsync(NeoForgeVersions, cancellationToken).ConfigureAwait(false);
-            var document = await JsonSerializer
-                .DeserializeAsync<NeoForgeIndex>(stream, MojangJson.Options, cancellationToken)
-                .ConfigureAwait(false);
+        var (document, _) = await LoaderService
+            .AskAsync<NeoForgeIndex>(http, NeoForgeVersions, cancellationToken)
+            .ConfigureAwait(false);
 
-            return _neoForgeVersions = document?.Versions ?? [];
-        }
-        catch (Exception e) when (e is HttpRequestException or JsonException)
-        {
-            return _neoForgeVersions = [];
-        }
+        _neoForgeFailed = document?.Versions is null;
+
+        return document?.Versions is { } versions ? _neoForgeVersions = versions : [];
     }
 
     private sealed class ForgePromotions

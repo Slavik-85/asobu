@@ -128,6 +128,10 @@
                 <TextBlock Text="{Binding LoaderSummary}" Classes="label"/>
                 <TextBlock Text="Checking what each loader offers…" Classes="label"
                            IsVisible="{Binding IsCheckingLoaders}"/>
+                <StackPanel Spacing="7" IsVisible="{Binding HasLoaderProblem}">
+                  <TextBlock Text="{Binding LoaderProblem}" Classes="label" TextWrapping="Wrap"/>
+                  <Button Classes="ghost" Content="Try again" Command="{Binding RetryLoadersCommand}"/>
+                </StackPanel>
               </StackPanel>
 
               <!-- Ticked before the instance exists, so the extras arrive with the first download

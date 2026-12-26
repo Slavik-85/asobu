@@ -2664,6 +2664,13 @@ public partial class InstancesViewModel : ViewModelBase
             if (neoForge.Result is { Length: > 0 }) available.Add("NeoForge");
             if (quilt.Result is { Length: > 0 }) available.Add("Quilt");
 
+            // The one it already runs is always there for the version it already is, and anywhere
+            // its site couldn't be asked. Left out, the box falls to Vanilla and the copy loses
+            // its loader without a word.
+            if (_duplicating is { } source && !available.Contains(source.LoaderName)
+                && (version == source.MinecraftVersion || _launcher.UnreachableLoaders.Contains(source.LoaderName)))
+                available.Add(source.LoaderName);
+
             // Keep the choice where it still exists, and fall back to the source's rather than
             // to nothing — an empty box reads as though the copy had lost its loader.
             var keeping =
@@ -2774,6 +2781,23 @@ public partial class InstancesViewModel : ViewModelBase
 
         try
         {
+            var loader = DuplicateLoader ?? source.LoaderName;
+            var version = DuplicateVersion ?? source.MinecraftVersion;
+            var target = LoaderIdFor(loader);
+
+            var moving = !string.Equals(version, source.MinecraftVersion, StringComparison.OrdinalIgnoreCase)
+                         || !string.Equals(loader, source.LoaderName, StringComparison.OrdinalIgnoreCase);
+
+            // Asked for before anything is copied. A loader whose site can't be reached stops it
+            // here, rather than leaving a copy with its mods moved and no loader to run them.
+            var build = moving ? await LoaderVersionFor(target, version) : null;
+
+            if (moving && build is null && target != "vanilla")
+            {
+                DuplicateStatus = $"Couldn't get {loader} for {version}. Check your connection and try again.";
+                return;
+            }
+
             var clone = _launcher.Instances.Clone(source);
 
             clone.Name = DuplicateName.Trim();
@@ -2793,12 +2817,6 @@ public partial class InstancesViewModel : ViewModelBase
                 clone.Icon = DuplicateIcon;
             }
 
-            var loader = DuplicateLoader ?? source.LoaderName;
-            var version = DuplicateVersion ?? source.MinecraftVersion;
-
-            var moving = !string.Equals(version, source.MinecraftVersion, StringComparison.OrdinalIgnoreCase)
-                         || !string.Equals(loader, source.LoaderName, StringComparison.OrdinalIgnoreCase);
-
             if (moving)
             {
                 DuplicateStatus = "Finding mods for the new version…";
@@ -2806,7 +2824,6 @@ public partial class InstancesViewModel : ViewModelBase
                 // Planned against the copy, and against where it is going rather than where it
                 // came from. Both may have changed at once, which the planner treats as one
                 // question: what does this mod publish for this pairing.
-                var target = LoaderIdFor(loader);
                 var moves = await _launcher.PlanLoaderMoveAsync(clone, target, version);
 
                 var moved = 0;
@@ -2827,7 +2844,7 @@ public partial class InstancesViewModel : ViewModelBase
 
                 clone.MinecraftVersion = version;
                 clone.Loader = target;
-                clone.LoaderVersion = await LoaderVersionFor(target, version);
+                clone.LoaderVersion = build;
 
                 DuplicateStatus = stuck.Count == 0
                     ? $"Copied. All {moved} mods found builds for {loader} {version}."
@@ -3684,7 +3701,8 @@ public partial class InstancesViewModel : ViewModelBase
 
         try
         {
-            await _launcher.SetLoaderAsync(instance, before.ToLowerInvariant());
+            // Null when it went back, which also clears whatever was said before.
+            Error = await _launcher.SetLoaderAsync(instance, before.ToLowerInvariant());
 
             _loadingLoaderChoices = true;
             SelectedLoader = instance.LoaderName;

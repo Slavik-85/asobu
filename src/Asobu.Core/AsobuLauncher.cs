@@ -2037,6 +2037,23 @@ public sealed class AsobuLauncher
     }
 
     /// <summary>
+    /// The loaders whose services didn't answer when last asked, by name. Not offering one of
+    /// these is not the same as it having no build.
+    /// </summary>
+    public IReadOnlyList<string> UnreachableLoaders =>
+    [
+        .. new[]
+        {
+            (Name: "Fabric", Lost: Fabric.IsUnreachable),
+            (Name: "Forge", Lost: Loaders.ForgeUnreachable),
+            (Name: "NeoForge", Lost: Loaders.NeoForgeUnreachable),
+            (Name: "Quilt", Lost: Quilt.IsUnreachable),
+        }
+        .Where(loader => loader.Lost)
+        .Select(loader => loader.Name),
+    ];
+
+    /// <summary>
     /// Points the instance at another loader and records the build to use. The mods are a
     /// separate question, asked separately — see <see cref="PlanLoaderMoveAsync"/>.
     /// </summary>
@@ -2066,7 +2083,9 @@ public sealed class AsobuLauncher
         };
 
         if (version is not { Length: > 0 })
-            return $"No {loader} build exists for Minecraft {instance.MinecraftVersion}.";
+            return UnreachableLoaders.Contains(loader, StringComparer.OrdinalIgnoreCase)
+                ? $"Couldn't reach {loader}'s site. Check your connection and try again."
+                : $"No {loader} build exists for Minecraft {instance.MinecraftVersion}.";
 
         instance.Loader = loader;
         instance.LoaderVersion = version;

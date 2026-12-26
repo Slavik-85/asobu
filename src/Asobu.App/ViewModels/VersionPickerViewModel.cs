@@ -85,6 +85,13 @@ public partial class VersionPickerViewModel(AsobuLauncher launcher, Action<Insta
     [ObservableProperty] public partial string? QuiltVersion { get; set; }
     [ObservableProperty] public partial bool IsCheckingLoaders { get; set; }
 
+    /// <summary>Which loaders couldn't be asked, or null when every one of them answered.</summary>
+    [ObservableProperty] public partial string? LoaderProblem { get; set; }
+
+    public bool HasLoaderProblem => LoaderProblem is { Length: > 0 };
+
+    partial void OnLoaderProblemChanged(string? value) => OnPropertyChanged(nameof(HasLoaderProblem));
+
     // ---- Optional extras.
 
     [ObservableProperty] public partial bool IncludePerformanceMod { get; set; }
@@ -106,8 +113,9 @@ public partial class VersionPickerViewModel(AsobuLauncher launcher, Action<Insta
     [ObservableProperty] public partial string PerformanceModNote { get; set; } = "";
 
     public bool HasNoSelection => SelectedVersion is null;
+    /// <summary>A loader already picked has answered, so the rest needn't be waited for.</summary>
     public bool CanCreate => Detail is not null && InstanceName.Trim().Length > 0
-                             && !IsCheckingLoaders && !IsFetchingExtras;
+                             && (!IsCheckingLoaders || HasLoader) && !IsFetchingExtras;
 
     public bool FabricAvailable => FabricVersion is { Length: > 0 };
     public bool ForgeAvailable => ForgeVersion is { Length: > 0 };
@@ -170,6 +178,7 @@ public partial class VersionPickerViewModel(AsobuLauncher launcher, Action<Insta
     {
         OnPropertyChanged(nameof(LoaderSummary));
         OnPropertyChanged(nameof(HasLoader));
+        OnPropertyChanged(nameof(CanCreate));
 
         _ = RefreshPerformanceModAsync();
     }
@@ -339,46 +348,66 @@ public partial class VersionPickerViewModel(AsobuLauncher launcher, Action<Insta
         OnPropertyChanged(nameof(HasNoSelection));
         if (value is not null) InstanceName = value.Id;
 
+        FabricVersion = ForgeVersion = NeoForgeVersion = QuiltVersion = null;
+
         _ = LoadDetailAsync(value);
         _ = LoadLoadersAsync(value);
     }
 
     /// <summary>
-    /// Asks all three loaders at once what they have for this version. Each is allowed to answer
+    /// Which lookup is the current one. Counted rather than told apart by version: clicking away
+    /// and back asks about the same version twice, and the first may still be waiting on a site
+    /// that has stalled.
+    /// </summary>
+    private int _loaderRun;
+
+    /// <summary>
+    /// Asks all four loaders at once what they have for this version. Each is allowed to answer
     /// "nothing" — Fabric starts at 1.14, NeoForge at 1.20.2 — and a stale answer for a version
     /// the user has already clicked away from is dropped.
     /// </summary>
     private async Task LoadLoadersAsync(VersionRow? row)
     {
-        FabricVersion = ForgeVersion = NeoForgeVersion = QuiltVersion = null;
+        var run = ++_loaderRun;
+        LoaderProblem = null;
         if (row is null) return;
 
         IsCheckingLoaders = true;
+        var lost = new List<string>();
+
         try
         {
-            var fabric = launcher.Fabric.GetLatestLoaderAsync(row.Id);
-            var forge = launcher.Loaders.GetForgeVersionAsync(row.Id);
-            var neoForge = launcher.Loaders.GetNeoForgeVersionAsync(row.Id);
-            var quilt = launcher.Quilt.GetLatestLoaderAsync(row.Id);
+            // Each shown as it arrives, so one slow site doesn't hold back the other three.
+            await Task.WhenAll(
+                Show("Fabric", launcher.Fabric.GetLatestLoaderAsync(row.Id), build => FabricVersion = build),
+                Show("Forge", launcher.Loaders.GetForgeVersionAsync(row.Id), build => ForgeVersion = build),
+                Show("NeoForge", launcher.Loaders.GetNeoForgeVersionAsync(row.Id), build => NeoForgeVersion = build),
+                Show("Quilt", launcher.Quilt.GetLatestLoaderAsync(row.Id), build => QuiltVersion = build));
 
-            // All four at once: asking in turn would make picking a version feel four times
-            // slower than the slowest of them.
-            await Task.WhenAll(fabric, forge, neoForge, quilt);
-
-            if (SelectedVersion?.Id != row.Id) return;
-
-            FabricVersion = fabric.Result;
-            ForgeVersion = forge.Result;
-            NeoForgeVersion = neoForge.Result;
-            QuiltVersion = quilt.Result;
+            if (run == _loaderRun && lost.Count > 0)
+                LoaderProblem = $"Couldn't reach {string.Join(", ", lost.Order())}. Your connection may be blocking "
+                                + (lost.Count == 1 ? "its site" : "their sites") + "; a VPN can help.";
         }
         finally
         {
-            if (SelectedVersion?.Id == row.Id) IsCheckingLoaders = false;
+            if (run == _loaderRun) IsCheckingLoaders = false;
         }
 
-        await RefreshPerformanceModAsync();
+        async Task Show(string name, Task<string?> asking, Action<string> show)
+        {
+            var build = await asking;
+            if (run != _loaderRun) return;
+
+            // Nothing is never written over something. Trying again can fail where the first go
+            // worked, and that would take away a loader already picked.
+            if (build is not null) show(build);
+            else if (launcher.UnreachableLoaders.Contains(name)) lost.Add(name);
+        }
     }
+
+    /// <summary>Asks again, keeping whatever has already answered and been picked.</summary>
+    [RelayCommand]
+    private Task RetryLoadersAsync() => LoadLoadersAsync(SelectedVersion);
 
     private async Task LoadDetailAsync(VersionRow? row)
     {

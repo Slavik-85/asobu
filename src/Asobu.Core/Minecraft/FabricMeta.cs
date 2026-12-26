@@ -1,3 +1,4 @@
+using System.Net;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 
@@ -5,6 +6,52 @@ namespace Asobu.Core.Minecraft;
 
 /// <summary>One loader build available for a given Minecraft version.</summary>
 public sealed record LoaderBuild(string Version, bool Stable);
+
+/// <summary>
+/// One question to a loader's service, answered or not but never thrown.
+///
+/// The four are asked together, so whatever escapes one takes the other three's answers with it.
+/// A service that stalled did exactly that: HttpClient reports its own timeout as a cancellation,
+/// which nothing caught, and one blocked site left the picker offering nothing but Vanilla.
+/// </summary>
+internal static class LoaderService
+{
+    /// <summary>Long enough for Quilt's 700 KB on a slow line, short enough to sit through.</summary>
+    private static readonly TimeSpan Patience = TimeSpan.FromSeconds(30);
+
+    /// <summary>
+    /// The answer, and whether there was one. Reached with nothing is the service saying it has
+    /// no such version; not reached is anything that leaves that unknown.
+    /// </summary>
+    public static async Task<(T? Answer, bool Reached)> AskAsync<T>(
+        HttpClient http, string url, CancellationToken cancellationToken) where T : class
+    {
+        using var patience = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        patience.CancelAfter(Patience);
+
+        try
+        {
+            using var response = await http.GetAsync(url, patience.Token).ConfigureAwait(false);
+
+            // How Fabric and Quilt each say they have nothing for a Minecraft version.
+            if (response.StatusCode is HttpStatusCode.BadRequest or HttpStatusCode.NotFound) return (null, true);
+
+            response.EnsureSuccessStatusCode();
+
+            await using var stream = await response.Content.ReadAsStreamAsync(patience.Token).ConfigureAwait(false);
+
+            return (await JsonSerializer
+                .DeserializeAsync<T>(stream, MojangJson.Options, patience.Token)
+                .ConfigureAwait(false), true);
+        }
+        // A page that isn't JSON counts: it is a provider's block notice, not the loader's answer.
+        catch (Exception e) when (e is HttpRequestException or IOException or JsonException
+                                  || (e is OperationCanceledException && !cancellationToken.IsCancellationRequested))
+        {
+            return (null, false);
+        }
+    }
+}
 
 /// <summary>
 /// A Fabric-style metadata service. Both Fabric and Quilt run one, at the same routes and with
@@ -35,6 +82,9 @@ public sealed record LoaderFlavour(string Name, string Root, string ProfilePrefi
 
 public sealed class FabricStyleMeta(HttpClient http, LoaderFlavour flavour)
 {
+    /// <summary>Whether the last lookup got no answer, as opposed to the answer "none".</summary>
+    public bool IsUnreachable { get; private set; }
+
     public string ProfileId(string loaderVersion, string gameVersion) =>
         $"{flavour.ProfilePrefix}-{loaderVersion}-{gameVersion}";
 
@@ -48,34 +98,18 @@ public sealed class FabricStyleMeta(HttpClient http, LoaderFlavour flavour)
     public async Task<IReadOnlyList<LoaderBuild>> GetLoadersAsync(
         string gameVersion, CancellationToken cancellationToken = default)
     {
-        try
-        {
-            using var response = await http
-                .GetAsync(flavour.Root + Uri.EscapeDataString(gameVersion), cancellationToken)
-                .ConfigureAwait(false);
+        var (entries, reached) = await LoaderService
+            .AskAsync<List<LoaderEntry>>(http, flavour.Root + Uri.EscapeDataString(gameVersion), cancellationToken)
+            .ConfigureAwait(false);
 
-            if (!response.IsSuccessStatusCode) return [];
+        IsUnreachable = !reached;
 
-            await using var stream = await response.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
-            var entries = await JsonSerializer
-                .DeserializeAsync<List<LoaderEntry>>(stream, MojangJson.Options, cancellationToken)
-                .ConfigureAwait(false);
-
-            if (entries is null) return [];
-
-            return [.. entries
-                .Where(e => e.Loader is { Version.Length: > 0 })
-                .Select(e => new LoaderBuild(
-                    e.Loader!.Version,
-                    flavour.MarksStable ? e.Loader.Stable : IsStableVersion(e.Loader.Version)))
-                .OrderByDescending(build => build, Newest)];
-        }
-        catch (Exception e) when (e is HttpRequestException or JsonException)
-        {
-            // The service being unreachable means "this loader is not on offer", not a broken
-            // version picker.
-            return [];
-        }
+        return [.. (entries ?? [])
+            .Where(e => e.Loader is { Version.Length: > 0 })
+            .Select(e => new LoaderBuild(
+                e.Loader!.Version,
+                flavour.MarksStable ? e.Loader.Stable : IsStableVersion(e.Loader.Version)))
+            .OrderByDescending(build => build, Newest)];
     }
 
     /// <summary>The newest stable build, falling back to the newest of any kind.</summary>
